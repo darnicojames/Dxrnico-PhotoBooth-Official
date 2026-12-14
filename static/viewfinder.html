@@ -3,10 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PSSC PhotoBooth 3.0 · Guest Screen</title>
+    <title>Christmas Edition · PSSC PhotoBooth 3.0 · Guest Screen</title>
     <link rel="icon" type="image/png" href="/static/img/pssc_logo.png">
     <link rel="stylesheet" href="/css/styles.css">
     <link rel="stylesheet" href="/css/display-ui.css">
+    <link rel="stylesheet" href="/css/christmas-theme.css">
+    <script src="/js/christmas-fx.js" defer></script>
 </head>
 <body class="viewfinder-popout dark-theme">
     <!-- HEADER -->
@@ -15,7 +17,7 @@
             <img src="/static/img/pssc_logo.png" alt="PSSC Seal" style="width:34px; height:34px; object-fit:contain;" />
             <div>
                 <h1>PSSC PhotoBooth 3.0 &bull; Guest Screen</h1>
-                <span class="vf-session-sub" id="vfSessionSub"><span class="side-dock-dot"></span>Live Guest Screen</span>
+                <span class="vf-session-sub" id="vfSessionSub"><span class="side-dock-dot"></span>Liwanag ng Pasko &middot; Guest Screen</span>
             </div>
         </div>
         <div class="vf-controls-bar">
@@ -74,12 +76,6 @@
         <div id="popoutContainer" class="vf-container">
             <video id="popoutVideo" autoplay playsinline muted></video>
             
-            <!-- PRO FRAMING CORNER MARKS -->
-            <div class="vf-corner vf-corner-tl"></div>
-            <div class="vf-corner vf-corner-tr"></div>
-            <div class="vf-corner vf-corner-bl"></div>
-            <div class="vf-corner vf-corner-br"></div>
-
             <!-- FLASH EFFECT OVERLAY -->
             <div id="popoutFlash" class="flash-overlay"></div>
 
@@ -692,6 +688,12 @@
             if (!data) return;
 
             switch (data.type) {
+                case 'PING_GUEST':
+                    try {
+                        syncChannel.postMessage({ type: 'GUEST_HEARTBEAT' });
+                    } catch (e) {}
+                    break;
+
                 case 'CLOSE_GUEST_SCREEN':
                     try { window.close(); } catch (e) {}
                     break;

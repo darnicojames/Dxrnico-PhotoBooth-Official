@@ -29,8 +29,8 @@ SESSION_DIR = os.path.join(BASE_DIR, 'static', 'sessions')
 AUDIO_DIR = os.path.join(BASE_DIR, 'audio')
 def get_default_raw_dir():
     if os.path.exists("D:\\"):
-        return r"D:\PSSC-WTM-PHOTOBOOTH-EVENT"
-    return os.path.join(os.path.expanduser("~"), "Downloads", "PSSC-WTM-PHOTOBOOTH-EVENT")
+        return r"D:\PSSC-CHRISTMAS-PHOTOBOOTH-EVENT"
+    return os.path.join(os.path.expanduser("~"), "Downloads", "PSSC-CHRISTMAS-PHOTOBOOTH-EVENT")
 
 RAW_CLIPS_DIR = os.environ.get("RAW_CLIPS_DIR", get_default_raw_dir())
 FFMPEG_BIN = os.path.join(BASE_DIR, 'bin', 'ffmpeg.exe')
@@ -1942,7 +1942,7 @@ def upload_custom_music():
         if ext not in ['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac']:
             return jsonify({'success': False, 'error': 'Unsupported audio format. Use MP3, M4A, WAV, or OGG.'}), 400
 
-        lib_filename = f"custom_{uuid.uuid4().hex[:8]}.mp3"
+        lib_filename = f"custom_{uuid.uuid4().hex[:8]}{ext}"
         lib_path = os.path.join(MUSIC_LIBRARY_DIR, lib_filename)
         
         file.save(lib_path)
@@ -2012,23 +2012,6 @@ def delete_playlist_api(playlist_name):
             'deleted_count': len(deleted_tracks)
         })
     return jsonify({'success': False, 'error': 'Playlist not found or empty.'}), 404
-
-# Static file serving routes
-@app.route('/previews/<path:filename>')
-def serve_preview(filename):
-    return send_from_directory(PREVIEW_DIR, filename)
-
-@app.route('/uploads/<path:filename>')
-def serve_upload(filename):
-    return send_from_directory(UPLOAD_DIR, filename)
-
-@app.route('/sessions/<path:filename>')
-def serve_session_file(filename):
-    return send_from_directory(SESSION_DIR, filename)
-
-@app.route('/audio/<path:filename>')
-def serve_audio_file(filename):
-    return send_from_directory(AUDIO_DIR, filename)
 
 @app.route('/guest')
 @app.route('/viewfinder')

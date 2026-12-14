@@ -10,8 +10,9 @@ echo.
 echo Starting self-hosted server at http://localhost:5000 ...
 echo.
 
-:: Launch default web browser to localhost after 2 seconds
+:: Launch default web browser to localhost and Guest Screen after 2 seconds
 start "" http://localhost:5000
+start "" http://localhost:5000/guest
 
 echo ====================================================================
 echo  [ONLINE] PSSC PhotoBooth 3.0 is ACTIVE at http://localhost:5000

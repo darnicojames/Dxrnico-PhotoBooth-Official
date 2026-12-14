@@ -20,7 +20,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let activeTemplate = null;
     let currentVideoStream = null;
     let currentAudioStream = null;
-    let isMirrored = true;
+    let isMirrored = localStorage.getItem('pssc_mirror') !== 'false';
     let selectedFilter = 'normal';
     let isSessionRunning = false;
     let activeCameraId = null;
@@ -130,14 +130,26 @@ document.addEventListener('DOMContentLoaded', () => {
                     loadTemplates();
                 } else {
                     renderTemplateCards();
+                    renderStudioTable();
                     if (activeTemplate) {
                         drawSlotOverlays();
                         renderLiveTicketCanvas([]);
                     }
                 }
             }
-            if (tabId === 'tab-settings') loadMusicPlaylist();
         });
+    });
+
+    document.addEventListener('pssc:settings-open', (e) => {
+        if (e.detail?.pane === 'settings-pane-music') {
+            loadMusicPlaylist();
+        }
+    });
+
+    document.addEventListener('pssc:settings-pane', (e) => {
+        if (e.detail?.pane === 'settings-pane-music') {
+            loadMusicPlaylist();
+        }
     });
 
     // --- GLOBAL AUDIO VOLUMES (VOICE: 200% BOOSTED, MUSIC: 0%, SFX: 200% BOOSTED) ---
@@ -365,6 +377,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         return new Promise(resolve => {
             let isResolved = false;
+            let preMetadataTimeoutId = null;
             let safetyTimeoutId = null;
             let endedTimeoutId = null;
             let source = null;
@@ -378,6 +391,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (isResolved) return;
                 isResolved = true;
 
+                if (preMetadataTimeoutId) {
+                    clearTimeout(preMetadataTimeoutId);
+                    preMetadataTimeoutId = null;
+                }
                 if (safetyTimeoutId) {
                     clearTimeout(safetyTimeoutId);
                     safetyTimeoutId = null;
@@ -433,6 +450,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             try {
                 audio = new Audio();
+                audio.loop = false;
                 audio.src = audioUrl;
                 currentAudio = audio;
 
@@ -474,8 +492,16 @@ document.addEventListener('DOMContentLoaded', () => {
                     cleanupAndResolve(false);
                 }, { once: true });
 
+                // Fallback pre-metadata timeout so session never stalls if metadata fails to load
+                preMetadataTimeoutId = setTimeout(() => cleanupAndResolve(false), 16000);
+                if (preMetadataTimeoutId) activeTimers.push(preMetadataTimeoutId);
+
                 // 2. Safety Timeout: Only fires if audio hangs or fails to emit ended (duration + 1.5s)
                 audio.addEventListener('loadedmetadata', () => {
+                    if (preMetadataTimeoutId) {
+                        clearTimeout(preMetadataTimeoutId);
+                        preMetadataTimeoutId = null;
+                    }
                     const audioDuration = audio.duration && !isNaN(audio.duration) && Number.isFinite(audio.duration) ? audio.duration : 3.0;
                     safetyTimeoutId = setTimeout(() => cleanupAndResolve(false), (audioDuration + 1.5) * 1000);
                     if (safetyTimeoutId) activeTimers.push(safetyTimeoutId);
@@ -1267,9 +1293,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const SVG_MIRROR = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:4px;"><polyline points="8 3 4 7 8 11"/><polyline points="4 7 20 7 20 11"/><polyline points="16 21 20 17 16 13"/><polyline points="20 17 4 17 4 13"/></svg>';
 
-    btnToggleMirror.addEventListener('click', () => {
-        isMirrored = !isMirrored;
-        broadcastSync('MIRROR_CHANGE', { isMirrored });
+    function applyMirrorStateUI() {
+        if (!webcamVideo || !btnToggleMirror) return;
         if (isMirrored) {
             webcamVideo.classList.remove('unmirrored');
             btnToggleMirror.innerHTML = `${SVG_MIRROR} <span>Mirror: ON</span>`;
@@ -1277,6 +1302,14 @@ document.addEventListener('DOMContentLoaded', () => {
             webcamVideo.classList.add('unmirrored');
             btnToggleMirror.innerHTML = `${SVG_MIRROR} <span>Mirror: OFF</span>`;
         }
+    }
+    applyMirrorStateUI();
+
+    btnToggleMirror.addEventListener('click', () => {
+        isMirrored = !isMirrored;
+        try { localStorage.setItem('pssc_mirror', String(isMirrored)); } catch (_) {}
+        broadcastSync('MIRROR_CHANGE', { isMirrored });
+        applyMirrorStateUI();
     });
 
     btnTestCamera.addEventListener('click', () => {
@@ -1412,6 +1445,33 @@ document.addEventListener('DOMContentLoaded', () => {
             setPopoutActive(false);
         });
     }
+
+    function openGuestScreenTab() {
+        try {
+            const win = window.open('/guest', 'PSSC_Guest_Viewfinder');
+            if (win && !win.closed) {
+                popoutWindowRef = win;
+                setPopoutActive(true);
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    // Auto-open Guest Screen in another tab on startup if not already open
+    broadcastSync('PING_GUEST');
+    setTimeout(() => {
+        if (!isViewfinderPoppedOut) {
+            const opened = openGuestScreenTab();
+            if (!opened) {
+                document.addEventListener('click', () => {
+                    if (!isViewfinderPoppedOut) {
+                        openGuestScreenTab();
+                    }
+                }, { once: true });
+            }
+        }
+    }, 450);
 
     // Window closed polling fallback
     setInterval(() => {
@@ -1578,12 +1638,18 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnFullscreenViewfinder) {
         btnFullscreenViewfinder.addEventListener('click', () => {
             if (!document.fullscreenElement) {
-                if (viewfinderWrapper && viewfinderWrapper.requestFullscreen) {
-                    viewfinderWrapper.requestFullscreen().catch(err => alert("Fullscreen error: " + err.message));
+                if (document.documentElement && document.documentElement.requestFullscreen) {
+                    document.documentElement.requestFullscreen().catch(err => alert("Fullscreen error: " + err.message));
                 }
             } else {
-                document.exitFullscreen();
+                document.exitFullscreen().catch(() => {});
             }
+        });
+        document.addEventListener('fullscreenchange', () => {
+            const isFs = !!document.fullscreenElement;
+            btnFullscreenViewfinder.setAttribute('aria-pressed', String(isFs));
+            btnFullscreenViewfinder.classList.toggle('is-active', isFs);
+            btnFullscreenViewfinder.title = isFs ? 'Exit Fullscreen' : 'Toggle Fullscreen';
         });
     }
 
@@ -1698,6 +1764,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         renderTemplateCards();
+        renderStudioTable();
         drawSlotOverlays();
         renderLiveTicketCanvas([]);
 
@@ -1993,9 +2060,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const cfgRes = await fetch('/api/config');
             const cfgData = await cfgRes.json();
             if (!cfgData.google_sheets_url || cfgData.google_sheets_url.trim() === '') {
-                alert("Crucial Setup Missing: Google Sheets Database Link is empty.\n\nPlease enter your Google Sheets Webhook URL in the Settings tab before starting photobooth sessions.");
-                const navSettings = document.getElementById('navSettings');
-                if (navSettings) navSettings.click();
+                alert("Crucial Setup Missing: Google Sheets Database Link is empty.\n\nPlease enter your Google Sheets Webhook URL in the Settings drawer before starting photobooth sessions.");
+                if (typeof window.openSettingsDrawer === 'function') window.openSettingsDrawer('sync');
                 return;
             }
         } catch(e) {
@@ -2004,6 +2070,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (isSessionRunning) return;
         isSessionRunning = true;
+        let sessionSucceeded = false;
         const sessionToken = ++activeSessionToken;
 
         // Clean up any lingering audio from previous session or preview
@@ -2036,7 +2103,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         try {
             // --- SESSION START: Play welcome category (Talking Point 1) ---
-            showStatusNotice("Welcome to PSSC PhotoBooth 3.0");
+            showStatusNotice("Merry Christmas · PSSC PhotoBooth 3.0");
             await playAudioCategory('welcome');
             if (activeSessionToken !== sessionToken) return;
 
@@ -2137,6 +2204,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (activeSessionToken !== sessionToken) return;
 
             if (data.success) {
+                sessionSucceeded = true;
                 const queueNum = data.queue_number || (data.code ? String(data.code).replace(/[^0-9]/g, '') : '1');
                 const guestName = guestNameInput ? guestNameInput.value.trim() : 'Guest';
 
@@ -2173,6 +2241,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 loadSystemConfig();
                 showStatusNotice(`Photobooth Ticket Ready · ${data.queue_display || data.code || ''}`);
                 playCelebrationFanfare();
+                if (typeof window.triggerChristmasBurst === 'function') window.triggerChristmasBurst();
                 playAudioCategory('complete');
                 broadcastSync('STATUS_NOTICE', { text: `Ticket Ready · ${data.queue_display || data.code || ''}` });
             } else {
@@ -2190,7 +2259,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 btnStartBooth.classList.add('btn-glow');
                 btnStartBooth.classList.remove('hidden');
                 btnCancelBooth.classList.add('hidden');
-                hideStatusNotice();
+                if (sessionSucceeded) {
+                    const hideNoticeTimer = setTimeout(() => hideStatusNotice(), 5000);
+                    activeTimers.push(hideNoticeTimer);
+                } else {
+                    hideStatusNotice();
+                }
             }
         }
     });
@@ -2431,7 +2505,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (printCopiesVal) printCopiesVal.textContent = currentPrintCopies;
         if (btnPrintResult) {
             const copyWord = currentPrintCopies === 1 ? 'Copy' : 'Copies';
-            btnPrintResult.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px;"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg> <span>Print (${currentPrintCopies} ${copyWord})</span>`;
+            btnPrintResult.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg><span>Print (${currentPrintCopies} ${copyWord})</span>`;
         }
     }
 
@@ -2485,27 +2559,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (btnModalPaid && btnModalUnpaid) {
             const isPaid = (currentResultPaid === 'Paid');
-            btnModalPaid.style.background = isPaid ? 'rgba(34,197,94,0.2)' : 'var(--s2)';
-            btnModalPaid.style.borderColor = isPaid ? '#22c55e' : 'var(--b2)';
-            btnModalPaid.style.color = isPaid ? '#86efac' : 'var(--t3)';
-            btnModalPaid.style.fontWeight = isPaid ? '700' : '500';
-
-            btnModalUnpaid.style.background = !isPaid ? 'rgba(239,68,68,0.2)' : 'var(--s2)';
-            btnModalUnpaid.style.borderColor = !isPaid ? 'rgba(239,68,68,0.5)' : 'var(--b2)';
-            btnModalUnpaid.style.color = !isPaid ? '#fca5a5' : 'var(--t3)';
-            btnModalUnpaid.style.fontWeight = !isPaid ? '700' : '500';
+            btnModalPaid.classList.toggle('is-positive', isPaid);
+            btnModalUnpaid.classList.toggle('is-negative', !isPaid);
         }
         if (btnModalGiven && btnModalNotGiven) {
             const isGiven = (currentResultGiven === 'Given');
-            btnModalGiven.style.background = isGiven ? 'rgba(34,197,94,0.2)' : 'var(--s2)';
-            btnModalGiven.style.borderColor = isGiven ? '#22c55e' : 'var(--b2)';
-            btnModalGiven.style.color = isGiven ? '#86efac' : 'var(--t3)';
-            btnModalGiven.style.fontWeight = isGiven ? '700' : '500';
-
-            btnModalNotGiven.style.background = !isGiven ? 'rgba(239,68,68,0.15)' : 'var(--s2)';
-            btnModalNotGiven.style.borderColor = !isGiven ? 'rgba(239,68,68,0.4)' : 'var(--b2)';
-            btnModalNotGiven.style.color = !isGiven ? '#fca5a5' : 'var(--t3)';
-            btnModalNotGiven.style.fontWeight = !isGiven ? '700' : '500';
+            btnModalGiven.classList.toggle('is-positive', isGiven);
+            btnModalNotGiven.classList.toggle('is-negative', !isGiven);
         }
     }
 
@@ -2555,7 +2615,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const modalHeading = document.getElementById('resultModalHeading');
         const queueLabel = code ? (String(code).startsWith('Queue') ? code : `Queue #${String(code).replace('#', '')}`) : 'Queue #1';
         if (modalHeading) {
-            modalHeading.innerHTML = `Session Complete! <span style="font-size: 0.82rem; color: var(--g); background: var(--gdim); border: 1px solid var(--bg1); padding: 4px 10px; border-radius: 6px; margin-left: 10px; font-weight: 600;">${queueLabel}</span>`;
+            modalHeading.textContent = 'Session Complete';
         }
 
         currentResultSessionId = sessionId;
@@ -2802,6 +2862,143 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // --- TEMPLATE STUDIO & PSD UPLOAD ---
+    const psdSelectedFileLabel = document.getElementById('psdSelectedFileLabel');
+    const studioLibrarySub = document.getElementById('studioLibrarySub');
+    const templateZoomModal = document.getElementById('templateZoomModal');
+    const tplZoomTitle = document.getElementById('tplZoomTitle');
+    const tplZoomMeta = document.getElementById('tplZoomMeta');
+    const tplZoomStage = document.getElementById('tplZoomStage');
+    const tplZoomImg = document.getElementById('tplZoomImg');
+    const tplZoomPercent = document.getElementById('tplZoomPercent');
+    const btnTplZoomOut = document.getElementById('btnTplZoomOut');
+    const btnTplZoomIn = document.getElementById('btnTplZoomIn');
+    const btnTplZoomFit = document.getElementById('btnTplZoomFit');
+    const btnTplZoomUse = document.getElementById('btnTplZoomUse');
+    const btnCloseTplZoom = document.getElementById('btnCloseTplZoom');
+
+    let zoomedTemplate = null;
+    let tplZoomScale = 0; // 0 = Fit
+    let tplZoomBaseWidth = 0;
+
+    function updateSelectedPsdLabel(file) {
+        if (!psdSelectedFileLabel) return;
+        if (file && file.name) {
+            psdSelectedFileLabel.textContent = file.name;
+            psdSelectedFileLabel.classList.remove('hidden');
+        } else {
+            psdSelectedFileLabel.textContent = '';
+            psdSelectedFileLabel.classList.add('hidden');
+        }
+    }
+
+    function applyTplZoom() {
+        if (!tplZoomImg || !tplZoomStage) return;
+        if (!tplZoomScale) {
+            tplZoomImg.classList.remove('is-zoomed');
+            tplZoomStage.classList.remove('is-zoomed');
+            tplZoomImg.style.width = '';
+            if (tplZoomPercent) tplZoomPercent.textContent = 'Fit';
+            return;
+        }
+        if (!tplZoomBaseWidth) {
+            const stageW = Math.max(220, (tplZoomStage.clientWidth || 720) - 48);
+            const stageH = Math.max(260, (tplZoomStage.clientHeight || 560) - 48);
+            const natW = tplZoomImg.naturalWidth || tplZoomImg.clientWidth || 320;
+            const natH = tplZoomImg.naturalHeight || tplZoomImg.clientHeight || 640;
+            const fitFactor = Math.min(stageW / natW, stageH / natH, 1);
+            tplZoomBaseWidth = Math.max(180, Math.round(natW * fitFactor));
+        }
+        tplZoomImg.classList.add('is-zoomed');
+        tplZoomStage.classList.add('is-zoomed');
+        tplZoomImg.style.width = `${Math.round(tplZoomBaseWidth * tplZoomScale)}px`;
+        if (tplZoomPercent) tplZoomPercent.textContent = `${Math.round(tplZoomScale * 100)}%`;
+    }
+
+    function syncTplZoomUseButton() {
+        if (!btnTplZoomUse || !zoomedTemplate) return;
+        const isCurrent = activeTemplate && activeTemplate.id === zoomedTemplate.id;
+        btnTplZoomUse.textContent = isCurrent ? '✓ Active' : 'Use Template';
+        btnTplZoomUse.disabled = Boolean(isCurrent);
+    }
+
+    function openTemplateZoom(template) {
+        if (!template || !templateZoomModal) return;
+        zoomedTemplate = template;
+        tplZoomScale = 0;
+        tplZoomBaseWidth = 0;
+        if (tplZoomTitle) tplZoomTitle.textContent = template.name || 'Template Preview';
+        if (tplZoomMeta) {
+            const slotsCount = template.slots ? template.slots.length : 0;
+            tplZoomMeta.textContent = `${template.width} × ${template.height} px · ${slotsCount} Slots`;
+        }
+        if (tplZoomImg) {
+            tplZoomImg.src = template.preview_url;
+            tplZoomImg.alt = template.name || 'Zoomed template preview';
+        }
+        applyTplZoom();
+        syncTplZoomUseButton();
+        templateZoomModal.classList.remove('hidden');
+    }
+
+    function closeTemplateZoom() {
+        if (templateZoomModal) templateZoomModal.classList.add('hidden');
+        zoomedTemplate = null;
+        tplZoomScale = 0;
+        tplZoomBaseWidth = 0;
+    }
+
+    if (btnCloseTplZoom) btnCloseTplZoom.addEventListener('click', closeTemplateZoom);
+    if (templateZoomModal) {
+        templateZoomModal.addEventListener('click', (e) => {
+            if (e.target === templateZoomModal) closeTemplateZoom();
+        });
+    }
+    if (btnTplZoomIn) {
+        btnTplZoomIn.addEventListener('click', () => {
+            tplZoomScale = tplZoomScale ? Math.min(2.5, Number((tplZoomScale + 0.25).toFixed(2))) : 1.25;
+            applyTplZoom();
+        });
+    }
+    if (btnTplZoomOut) {
+        btnTplZoomOut.addEventListener('click', () => {
+            if (!tplZoomScale || tplZoomScale <= 1.0) {
+                tplZoomScale = 0;
+            } else {
+                tplZoomScale = Number((tplZoomScale - 0.25).toFixed(2));
+            }
+            applyTplZoom();
+        });
+    }
+    if (btnTplZoomFit) {
+        btnTplZoomFit.addEventListener('click', () => {
+            tplZoomScale = 0;
+            applyTplZoom();
+        });
+    }
+    if (tplZoomImg) {
+        tplZoomImg.addEventListener('click', () => {
+            tplZoomScale = tplZoomScale ? 0 : 1.75;
+            applyTplZoom();
+        });
+    }
+    if (btnTplZoomUse) {
+        btnTplZoomUse.addEventListener('click', () => {
+            if (!zoomedTemplate) return;
+            selectTemplate(zoomedTemplate);
+            syncTplZoomUseButton();
+        });
+    }
+
+    document.querySelectorAll('.studio-size-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.studio-size-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            if (dbTemplatesTableBody) {
+                dbTemplatesTableBody.classList.toggle('is-large', btn.dataset.size === 'large');
+            }
+        });
+    });
+
     psdDropzone.addEventListener('click', () => psdFileInput.click());
 
     psdDropzone.addEventListener('dragover', (e) => {
@@ -2819,12 +3016,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (e.dataTransfer.files.length > 0) {
             psdFileInput.files = e.dataTransfer.files;
             templateTitleInput.value = e.dataTransfer.files[0].name.replace(/\.[^/.]+$/, "");
+            updateSelectedPsdLabel(e.dataTransfer.files[0]);
         }
     });
 
     psdFileInput.addEventListener('change', () => {
         if (psdFileInput.files.length > 0) {
             templateTitleInput.value = psdFileInput.files[0].name.replace(/\.[^/.]+$/, "");
+            updateSelectedPsdLabel(psdFileInput.files[0]);
         }
     });
 
@@ -2839,7 +3038,7 @@ document.addEventListener('DOMContentLoaded', () => {
         formData.append('title', templateTitleInput.value);
 
         btnUploadPSD.disabled = true;
-        btnUploadPSD.innerHTML = '<span>Parsing &amp; Saving to Database...</span>';
+        btnUploadPSD.innerHTML = '<span>Parsing &amp; Saving...</span>';
 
         try {
             const res = await fetch('/api/templates/import', {
@@ -2852,6 +3051,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 alert("Template imported successfully into SQLite database.");
                 if (psdFileInput) psdFileInput.value = '';
                 if (templateTitleInput) templateTitleInput.value = '';
+                updateSelectedPsdLabel(null);
                 loadTemplates();
             } else {
                 alert("Import Error: " + (data.error || "Failed to parse PSD/Image template."));
@@ -2861,36 +3061,68 @@ document.addEventListener('DOMContentLoaded', () => {
             alert("Connection or upload error occurred: " + err.message);
         } finally {
             btnUploadPSD.disabled = false;
-            btnUploadPSD.innerHTML = '<span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg> Import &amp; Save</span>';
+            btnUploadPSD.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>Import &amp; Save</span>';
         }
     });
 
     function renderStudioTable() {
+        if (!dbTemplatesTableBody) return;
         dbTemplatesTableBody.innerHTML = '';
-        templates.forEach(t => {
-            const tr = document.createElement('tr');
-            tr.innerHTML = `
-                <td><img class="table-thumb" src="${t.preview_url}" alt="${t.name}"></td>
-                <td><strong>${t.name}</strong><br><small class="text-muted">${t.filename}</small></td>
-                <td>${t.width} x ${t.height} px</td>
-                <td><span class="badge">${t.slots ? t.slots.length : 0} Slots</span></td>
-                <td>
-                    <button class="btn btn-secondary btn-sm btn-del-temp" data-id="${t.id}" style="display:inline-flex; align-items:center; gap:4px;">
-                        ${SVG_ICONS.trash} Delete
-                    </button>
-                </td>
-            `;
-            dbTemplatesTableBody.appendChild(tr);
-        });
+        if (studioLibrarySub) {
+            studioLibrarySub.textContent = `${templates.length} template${templates.length === 1 ? '' : 's'} · click any preview to zoom in`;
+        }
 
-        document.querySelectorAll('.btn-del-temp').forEach(btn => {
-            btn.addEventListener('click', async (e) => {
-                const id = e.currentTarget.getAttribute('data-id');
+        templates.forEach(t => {
+            const isSelected = activeTemplate && activeTemplate.id === t.id;
+            const slotsCount = t.slots ? t.slots.length : 0;
+            const card = document.createElement('div');
+            card.className = `studio-tpl-card${isSelected ? ' is-active' : ''}`;
+            card.innerHTML = `
+                <div class="studio-tpl-stage" role="button" tabindex="0" title="Click to zoom in on ${t.name}">
+                    <img class="studio-tpl-img" src="${t.preview_url}" alt="${t.name}" loading="lazy">
+                    <span class="studio-tpl-badge-slots">${slotsCount} Slots</span>
+                    ${isSelected ? '<span class="studio-tpl-badge-active">Active</span>' : ''}
+                    <span class="studio-tpl-zoom-hint">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+                        Zoom
+                    </span>
+                </div>
+                <div class="studio-tpl-meta">
+                    <div class="studio-tpl-name" title="${t.name}">${t.name}</div>
+                    <div class="studio-tpl-specs" title="${t.filename}">${t.width} × ${t.height} px · ${t.filename}</div>
+                </div>
+                <div class="studio-tpl-actions">
+                    <button type="button" class="btn btn-secondary btn-sm btn-use-temp${isSelected ? ' is-active' : ''}" data-id="${t.id}">
+                        ${isSelected ? '✓ Active' : 'Use Template'}
+                    </button>
+                    <button type="button" class="gallery-icon-action btn-zoom-temp" data-id="${t.id}" title="Zoom preview">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+                    </button>
+                    <button type="button" class="gallery-icon-action btn-del-sess btn-del-temp" data-id="${t.id}" title="Delete template">
+                        ${SVG_ICONS.trash}
+                    </button>
+                </div>
+            `;
+
+            const stage = card.querySelector('.studio-tpl-stage');
+            const openZoom = () => openTemplateZoom(t);
+            stage.addEventListener('click', openZoom);
+            stage.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    openZoom();
+                }
+            });
+            card.querySelector('.btn-zoom-temp').addEventListener('click', openZoom);
+            card.querySelector('.btn-use-temp').addEventListener('click', () => selectTemplate(t));
+            card.querySelector('.btn-del-temp').addEventListener('click', async () => {
                 if (confirm("Are you sure you want to delete this template from the database?")) {
-                    await fetch(`/api/templates/${id}`, { method: 'DELETE' });
+                    await fetch(`/api/templates/${t.id}`, { method: 'DELETE' });
                     loadTemplates();
                 }
             });
+
+            dbTemplatesTableBody.appendChild(card);
         });
     }
 
@@ -2971,10 +3203,17 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         filtered.forEach(s => {
-            const dateStr = new Date(s.created_at * 1000).toLocaleString();
+            const dateStr = new Date(s.created_at * 1000).toLocaleString(undefined, {
+                month: 'short',
+                day: 'numeric',
+                hour: 'numeric',
+                minute: '2-digit'
+            });
             const dlFilename = s.output_path || `photobooth_${s.id}.png`;
             const qNum = s.queue_number || s.id;
             const qDisplay = s.code && String(s.code).startsWith('Queue') ? s.code : `Queue #${qNum}`;
+            const guestLabel = s.guest_name || 'Guest';
+            const templateLabel = s.template_name || 'Photobooth';
             const isPaid = (s.paid_status || 'Paid') === 'Paid';
             const isGiven = (s.given_status || 'Not Given') === 'Given';
 
@@ -2983,33 +3222,33 @@ document.addEventListener('DOMContentLoaded', () => {
             card.innerHTML = `
                 <button type="button" class="gallery-img-wrapper" title="View full resolution" aria-label="View session ${qDisplay}">
                     <img src="${s.output_url}" alt="Photobooth Session">
+                    <span class="gallery-queue-pill" title="${qDisplay}">#${qNum}</span>
                 </button>
                 <div class="gallery-card-info">
-                    <div style="display:flex; justify-content:space-between; align-items:center;">
-                        <strong style="color:var(--t1); font-size:0.85rem;">${s.guest_name ? s.guest_name + ' • ' : ''}${s.template_name || 'Photobooth'}</strong>
-                        <span style="font-size:0.75rem; color:var(--g); font-weight:700; background:var(--gdim); border:1px solid var(--bg1); padding:2px 8px; border-radius:6px;">${qDisplay}</span>
+                    <div class="gallery-card-head">
+                        <strong class="gallery-card-guest" title="${guestLabel}">${guestLabel}</strong>
+                        <span class="gallery-card-tpl" title="${templateLabel}">${templateLabel}</span>
                     </div>
-                    <small style="color:var(--t3);">${dateStr}</small>
-                    <div class="gallery-status-bar" style="display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;">
-                        <button type="button" class="badge-status-toggle badge-paid ${isPaid ? 'is-paid' : 'is-unpaid'}" data-id="${s.id}" data-type="paid" title="Click to toggle Payment status and sync to Google Sheets">
-                            ${isPaid ? '✓ Paid' : '⚠ Not Paid'}
-                        </button>
-                        <button type="button" class="badge-status-toggle badge-given ${isGiven ? 'is-given' : 'is-not-given'}" data-id="${s.id}" data-type="given" title="Click to toggle Print handover status and sync to Google Sheets">
-                            ${isGiven ? '✓ Given' : '○ Not Given'}
-                        </button>
-                        <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
-                            <button type="button" class="badge-raw-link" data-queue="${qNum}" style="border:none;background:none;cursor:pointer;font-size:10.5px;color:#a78bfa;display:inline-flex;align-items:center;gap:3px;padding:0;" title="Open RAW Clips &amp; Photos in File Explorer">
-                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> RAW
-                            </button>
-                            ${s.drive_url && s.drive_url !== '-' ? `<a href="${s.drive_url}" target="_blank" rel="noopener noreferrer" class="badge-drive-link" style="font-size:10.5px;color:#60a5fa;display:inline-flex;align-items:center;gap:3px;text-decoration:none;" title="Open in Google Drive"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg> Drive</a>` : ''}
-                        </div>
-                    </div>
+                    <small class="gallery-card-date">${dateStr}</small>
+                </div>
+                <div class="gallery-status-bar">
+                    <button type="button" class="badge-status-toggle badge-paid ${isPaid ? 'is-paid' : 'is-unpaid'}" data-id="${s.id}" data-type="paid" title="Click to toggle Payment status and sync to Google Sheets">
+                        ${isPaid ? 'Paid' : 'Not Paid'}
+                    </button>
+                    <button type="button" class="badge-status-toggle badge-given ${isGiven ? 'is-given' : 'is-not-given'}" data-id="${s.id}" data-type="given" title="Click to toggle Print handover status and sync to Google Sheets">
+                        ${isGiven ? 'Given' : 'Not Given'}
+                    </button>
                 </div>
                 <div class="gallery-card-actions">
-                    <a href="${s.output_url}" download="${dlFilename}" class="btn-download-sess" style="display:inline-flex; align-items:center; gap:4px;">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Download High-Res
+                    <a href="${s.output_url}" download="${dlFilename}" class="btn-download-sess" title="Download high-res PNG">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        <span>Download</span>
                     </a>
-                    <button class="btn btn-secondary btn-sm btn-del-sess" data-id="${s.id}" title="Delete session" style="display:inline-flex; align-items:center; justify-content:center; padding:4px 8px;">
+                    <button type="button" class="gallery-icon-action badge-raw-link" data-queue="${qNum}" title="Open RAW Clips &amp; Photos">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                    </button>
+                    ${s.drive_url && s.drive_url !== '-' ? `<a href="${s.drive_url}" target="_blank" rel="noopener noreferrer" class="gallery-icon-action badge-drive-link" title="Open in Google Drive"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>` : ''}
+                    <button type="button" class="gallery-icon-action btn-del-sess" data-id="${s.id}" title="Delete session">
                         ${SVG_ICONS.trash}
                     </button>
                 </div>
@@ -4014,8 +4253,11 @@ document.addEventListener('DOMContentLoaded', () => {
         return `${m}:${s < 10 ? '0' : ''}${s}`;
     }
 
+    let consecutiveAudioErrors = 0;
+
     if (bgMusicAudio) {
         bgMusicAudio.addEventListener('play', () => {
+            consecutiveAudioErrors = 0;
             isBgMusicPlaying = true;
             updatePlayPauseBtn(true);
         });
@@ -4054,6 +4296,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
         });
+
+        bgMusicAudio.addEventListener('error', (err) => {
+            console.warn("Background music playback error:", err);
+            if (isBgMusicPlaying && currentMusicLibraryTracks.length > 1 && consecutiveAudioErrors < currentMusicLibraryTracks.length) {
+                consecutiveAudioErrors++;
+                playNeighborTrack(1);
+            } else {
+                isBgMusicPlaying = false;
+                updatePlayPauseBtn(false);
+            }
+        });
     }
 
     if (playerScrubber) {
@@ -4084,6 +4337,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     currentMusicTrack = activeTrack;
                     currentTrackIndex = currentMusicLibraryTracks.findIndex(t => t.id === activeTrack.id);
                     updateSpotifyPlayerUI(activeTrack);
+                    if (activeTrack.filename && !isBgMusicPlaying && bgMusicAudio) {
+                        bgMusicAudio.src = `/audio/music_library/${encodeURIComponent(activeTrack.filename)}`;
+                    }
                 }
                 applyMusicFilters();
             }
@@ -4671,7 +4927,7 @@ function applyRowFormatting(sheet, row, paid, given) {
 
     const googleSheetsUrlInput = document.getElementById('googleSheetsUrlInput');
     const googleDriveUrlInput = document.getElementById('googleDriveUrlInput');
-    const btnSaveCloudConfig = document.getElementById('btnSaveCloudConfig');
+    const cloudAutoSaveHint = document.getElementById('cloudAutoSaveHint');
     const btnTestQueueSync = document.getElementById('btnTestQueueSync');
     const topbarQueueText = document.getElementById('topbarQueueText');
 
@@ -4685,12 +4941,37 @@ function applyRowFormatting(sheet, row, paid, given) {
     const btnCopyAppsScript = document.getElementById('btnCopyAppsScript');
     const appsScriptCodeBlock = document.getElementById('appsScriptCodeBlock');
     const sheetsUrlNoticeBox = document.getElementById('sheetsUrlNoticeBox');
+    const btnGuidePrev = document.getElementById('btnGuidePrev');
+    const btnGuideNext = document.getElementById('btnGuideNext');
+    const guideStepCounter = document.getElementById('guideStepCounter');
+    const guideStepTabs = Array.from(document.querySelectorAll('.guide-step-tab'));
+    const guideStepPanels = Array.from(document.querySelectorAll('.guide-step-panel'));
+
+    let currentGuideStep = 1;
+    const TOTAL_GUIDE_STEPS = 4;
 
     if (appsScriptCodeBlock) {
         appsScriptCodeBlock.textContent = APPS_SCRIPT_SOURCE;
     }
 
+    function setGuideStep(stepNum) {
+        currentGuideStep = Math.max(1, Math.min(TOTAL_GUIDE_STEPS, stepNum));
+        guideStepTabs.forEach(tab => {
+            const match = Number(tab.dataset.guideStep) === currentGuideStep;
+            tab.classList.toggle('active', match);
+            tab.setAttribute('aria-selected', String(match));
+        });
+        guideStepPanels.forEach(panel => {
+            panel.classList.toggle('active', Number(panel.dataset.step) === currentGuideStep);
+        });
+        if (guideStepCounter) guideStepCounter.textContent = `Step ${currentGuideStep} of ${TOTAL_GUIDE_STEPS}`;
+        if (btnGuidePrev) btnGuidePrev.disabled = (currentGuideStep === 1);
+        if (btnGuideNext) btnGuideNext.classList.toggle('hidden', currentGuideStep === TOTAL_GUIDE_STEPS);
+        if (btnCloseSheetsGuideModalBtn) btnCloseSheetsGuideModalBtn.classList.toggle('hidden', currentGuideStep !== TOTAL_GUIDE_STEPS);
+    }
+
     function openSheetsGuideModal() {
+        setGuideStep(1);
         if (sheetsGuideModal) sheetsGuideModal.classList.remove('hidden');
     }
     function closeSheetsGuideModal() {
@@ -4700,15 +4981,25 @@ function applyRowFormatting(sheet, row, paid, given) {
     if (btnOpenSheetsGuide) btnOpenSheetsGuide.addEventListener('click', openSheetsGuideModal);
     if (btnCloseSheetsGuideModal) btnCloseSheetsGuideModal.addEventListener('click', closeSheetsGuideModal);
     if (btnCloseSheetsGuideModalBtn) btnCloseSheetsGuideModalBtn.addEventListener('click', closeSheetsGuideModal);
+    if (sheetsGuideModal) {
+        sheetsGuideModal.addEventListener('click', (e) => {
+            if (e.target === sheetsGuideModal) closeSheetsGuideModal();
+        });
+    }
+    if (btnGuidePrev) btnGuidePrev.addEventListener('click', () => setGuideStep(currentGuideStep - 1));
+    if (btnGuideNext) btnGuideNext.addEventListener('click', () => setGuideStep(currentGuideStep + 1));
+    guideStepTabs.forEach(tab => {
+        tab.addEventListener('click', () => setGuideStep(Number(tab.dataset.guideStep)));
+    });
 
     if (btnCopyAppsScript) {
         btnCopyAppsScript.addEventListener('click', async () => {
             try {
                 await navigator.clipboard.writeText(APPS_SCRIPT_SOURCE);
-                btnCopyAppsScript.textContent = "✓ Copied to Clipboard!";
+                btnCopyAppsScript.textContent = "Copied to clipboard";
                 setTimeout(() => {
-                    btnCopyAppsScript.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg> Copy Script Code`;
-                }, 2500);
+                    btnCopyAppsScript.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>Copy Script Code</span>`;
+                }, 2200);
             } catch (err) {
                 alert("Please select and copy the code manually.");
             }
@@ -4986,43 +5277,65 @@ function applyRowFormatting(sheet, row, paid, given) {
         }
     }
 
-    if (btnSaveCloudConfig) {
-        btnSaveCloudConfig.addEventListener('click', async () => {
-            const sheetsUrl = googleSheetsUrlInput ? googleSheetsUrlInput.value.trim() : '';
-            const driveUrl = googleDriveUrlInput ? googleDriveUrlInput.value.trim() : '';
+    let saveCloudTimer = null;
+    async function autoSaveCloudConfig() {
+        const sheetsUrl = googleSheetsUrlInput ? googleSheetsUrlInput.value.trim() : '';
+        const driveUrl = googleDriveUrlInput ? googleDriveUrlInput.value.trim() : '';
+        if (linkOpenGoogleSheet && sheetsUrl) linkOpenGoogleSheet.href = sheetsUrl;
+        if (linkOpenGoogleDrive && driveUrl) linkOpenGoogleDrive.href = driveUrl;
+        checkSheetsUrlFormat();
 
-            btnSaveCloudConfig.disabled = true;
-            btnSaveCloudConfig.innerHTML = `<span style="display:inline-flex;align-items:center;gap:6px;">${SVG_ICONS.spinner} Saving...</span>`;
-
-            try {
-                const res = await fetch('/api/config', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        google_sheets_url: sheetsUrl,
-                        google_drive_url: driveUrl,
-                        volume_voice: currentVoiceVolume,
-                        volume_music: currentMusicVolume,
-                        volume_sfx: currentSfxVolume,
-                        selected_template_id: activeTemplate ? activeTemplate.id : undefined
-                    })
-                });
-                const data = await res.json();
-                if (data.success) {
-                    if (linkOpenGoogleSheet && sheetsUrl) linkOpenGoogleSheet.href = sheetsUrl;
-                    if (linkOpenGoogleDrive && driveUrl) linkOpenGoogleDrive.href = driveUrl;
-                    checkSheetsUrlFormat();
-                    alert("Settings and volume configurations saved successfully.");
-                    logUserAction("Saved System Settings", `Sheets, Drive, and Audio Volumes (Voice:${Math.round(currentVoiceVolume*100)}%, Music:${Math.round(currentMusicVolume*100)}%, SFX:${Math.round(currentSfxVolume*100)}%)`);
-                } else {
-                    alert("Error saving settings: " + (data.error || "Failed to save"));
-                }
-            } catch (err) {
-                alert("Failed to save cloud config: " + err.message);
-            } finally {
-                btnSaveCloudConfig.disabled = false;
-                btnSaveCloudConfig.innerHTML = `<span style="display:inline-flex;align-items:center;gap:6px;">${SVG_ICONS.save} Save Settings</span>`;
+        if (cloudAutoSaveHint) {
+            cloudAutoSaveHint.textContent = 'Saving...';
+            cloudAutoSaveHint.classList.remove('is-saved');
+        }
+        try {
+            const res = await fetch('/api/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    google_sheets_url: sheetsUrl,
+                    google_drive_url: driveUrl,
+                    volume_voice: currentVoiceVolume,
+                    volume_music: currentMusicVolume,
+                    volume_sfx: currentSfxVolume,
+                    selected_template_id: activeTemplate ? activeTemplate.id : undefined
+                })
+            });
+            const data = await res.json();
+            if (data.success && cloudAutoSaveHint) {
+                cloudAutoSaveHint.textContent = 'Saved';
+                cloudAutoSaveHint.classList.add('is-saved');
+                setTimeout(() => {
+                    if (cloudAutoSaveHint) {
+                        cloudAutoSaveHint.textContent = 'Auto-saves';
+                        cloudAutoSaveHint.classList.remove('is-saved');
+                    }
+                }, 1800);
             }
+        } catch (err) {
+            console.warn("Auto-save cloud config error:", err);
+            if (cloudAutoSaveHint) cloudAutoSaveHint.textContent = 'Auto-saves';
+        }
+    }
+
+    function scheduleAutoSaveCloudConfig() {
+        clearTimeout(saveCloudTimer);
+        saveCloudTimer = setTimeout(autoSaveCloudConfig, 450);
+    }
+
+    if (googleSheetsUrlInput) {
+        googleSheetsUrlInput.addEventListener('input', scheduleAutoSaveCloudConfig);
+        googleSheetsUrlInput.addEventListener('change', () => {
+            clearTimeout(saveCloudTimer);
+            autoSaveCloudConfig();
+        });
+    }
+    if (googleDriveUrlInput) {
+        googleDriveUrlInput.addEventListener('input', scheduleAutoSaveCloudConfig);
+        googleDriveUrlInput.addEventListener('change', () => {
+            clearTimeout(saveCloudTimer);
+            autoSaveCloudConfig();
         });
     }
 

@@ -185,6 +185,34 @@ def create_sample_templates():
                 {"x": 20, "y": 350, "w": 335, "h": 216, "order": 2, "label": "Photo 2"},
                 {"x": 20, "y": 587, "w": 333, "h": 217, "order": 3, "label": "Photo 3"}
             ]
+        },
+        {
+            "name": "Christmas - Green",
+            "filename": "xmas_green_strip.psd",
+            "psd_path": "xmas_green_strip.psd",
+            "preview_path": "prev_xmas_green.png",
+            "overlay_path": "overlay_xmas_green.png",
+            "width": 1237,
+            "height": 3526,
+            "slots": [
+                {"x": 122, "y": 805, "w": 979, "h": 637, "order": 1, "label": "Photo 1"},
+                {"x": 131, "y": 1603, "w": 978, "h": 637, "order": 2, "label": "Photo 2"},
+                {"x": 128, "y": 2426, "w": 978, "h": 638, "order": 3, "label": "Photo 3"}
+            ]
+        },
+        {
+            "name": "Christmas - Red",
+            "filename": "xmas_red_strip.psd",
+            "psd_path": "xmas_red_strip.psd",
+            "preview_path": "prev_xmas_red.png",
+            "overlay_path": "overlay_xmas_red.png",
+            "width": 1240,
+            "height": 3535,
+            "slots": [
+                {"x": 122, "y": 807, "w": 981, "h": 638, "order": 1, "label": "Photo 1"},
+                {"x": 120, "y": 1607, "w": 981, "h": 638, "order": 2, "label": "Photo 2"},
+                {"x": 120, "y": 2433, "w": 981, "h": 638, "order": 3, "label": "Photo 3"}
+            ]
         }
     ]
 
